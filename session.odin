@@ -1,13 +1,19 @@
+#+feature using-stmt
 package main
 
+import "base:runtime"
+
 import "core:encoding/base32"
+import "core:fmt"
 import "core:log"
 import "core:math/rand"
+import "core:nbio"
+import "core:net"
+import "core:strconv"
 import "core:sync"
 import "core:time"
 
-import "vendor/http"
-import "vendor/http/nbio"
+import http "core:http/server"
 
 Session :: struct {
 	list:		   [dynamic]^Todo,
@@ -27,10 +33,10 @@ sessions: Sessions
 /*
 Makes sure every request has a valid session.
 */
-session_middleware :: proc(h: ^http.Handler, req: ^http.Request, res: ^http.Response) {
-	session := session_get(req)
-	if session != nil || req.url.path == "/health" {
-		h.next.?.handle(h.next.?, req, res)
+session_middleware :: proc(using ctx: ^http.Ctx, next: []http.Handler) {
+	session := session_get(ctx)
+	if session != nil {
+		http.handle(next, ctx)
 		return
 	}
 
@@ -48,30 +54,31 @@ session_middleware :: proc(h: ^http.Handler, req: ^http.Request, res: ^http.Resp
 
 		if !sessions.registered_cleaner {
 			sessions.registered_cleaner = true
-			sessions_register_cleaner(res._conn.server)
+			sessions_register_cleaner()
 		}
 	}
 
-	append(&res.cookies, http.Cookie{name = "session", value = string(sid), path = "/"})
+	err := http.set_cookie(ctx, {name = "session", value = string(sid), path = "/"})
+	ensure(err == nil)
 
 	// Make the browser make the request again, this time with the session set.
 	// Probably not the greatest way of doing this lol.
-	http.headers_set_unsafe(&res.headers, "location", INDEX)
-	http.respond(res, http.Status.Found)
+	http.set_header(ctx, .Location, INDEX)
+	res.status = .Found
+	http.respond(ctx)
 }
 
 /*
 Periodically checks for inactive sessions and deletes them.
 */
-sessions_register_cleaner :: proc(s: ^http.Server) {
+sessions_register_cleaner :: proc() {
 	CLEAN_INTERVAL :: time.Hour
 	INACTIVE_TIME  :: time.Hour * 3
 
-	clean_sessions :: proc(s: rawptr, now_: Maybe(time.Time)) {
-		s := cast(^http.Server)s
-		nbio.timeout(&http.td.io, CLEAN_INTERVAL, s, clean_sessions)
+	clean_sessions :: proc(_: ^nbio.Operation) {
+		nbio.timeout(CLEAN_INTERVAL, clean_sessions)
 
-		now := now_.? or_else time.now()
+		now := nbio.now()
 
 		sync.guard(&sessions.mu)
 		for sid, session in sessions.entries {
@@ -92,19 +99,20 @@ sessions_register_cleaner :: proc(s: ^http.Server) {
 			delete(sid)
 		}
 	}
-	nbio.timeout(&http.td.io, CLEAN_INTERVAL, s, clean_sessions)
+
+	nbio.timeout(CLEAN_INTERVAL, clean_sessions)
 }
 
 /*
 Gets the session out of the request cookies.
 */
-session_get :: proc(req: ^http.Request) -> ^Session {
-	session, ok := http.request_cookie_get(req, "session")
+session_get :: proc(using ctx: ^http.Ctx) -> ^Session {
+	session, ok := http.get_cookie(ctx, "session")
 	if !ok do return nil
 
 	sync.shared_guard(&sessions.mu)
 	s := sessions.entries[session]
-	if s != nil do s.last_activity = time.now()
+	if s != nil do s.last_activity = nbio.now()
 	return s
 }
 
@@ -117,4 +125,59 @@ session_get_todo :: proc(session: ^Session, id: int) -> Maybe(Item) {
 		if todo.id == id do return Item{todo, i}
 	}
 	return nil
+}
+
+
+/*
+A middleware that logs requests.
+
+If no `context.logger` is set up, it is logged to stderr.
+
+Rather than providing tons of configuration options,
+you are encouraged to copy+paste the implementation allowing you to configure it exactly as wanted.
+*/
+logged :: proc(ctx: ^http.Ctx, next: []http.Handler) {
+	http.response_defer(ctx, nbio.now(), _logged_write)
+
+	http.handle(next, ctx)
+
+	_logged_write :: proc(ctx: ^http.Ctx, start: time.Time) {
+		status_buf: [20]byte
+		status := http.status_string(ctx.res.status)
+		if status == "" {
+			status = strconv.write_int(status_buf[:], i64(ctx.res.status), 10)
+		}
+
+		if context.logger.procedure == runtime.default_logger_proc {
+			date: [http.DATE_LENGTH]byte
+			http.date_write(date[:], nbio.now())
+			fmt.eprintfln(
+				"[%v] %q %v - %v %q %v.%v -> %v %m %v",
+				string(date[:]),
+				http.get_header(ctx, .User_Agent),
+				net.endpoint_to_string(http.remote_endpoint(ctx), http.transaction_allocator(ctx)),
+				http.method_string(ctx.req.line.method),
+				ctx.req.line.target,
+				ctx.req.line.version.major,
+				ctx.req.line.version.minor,
+				status,
+				ctx.res.sent,
+				time.diff(start, nbio.now()),
+			)
+		} else {
+			context.logger.options -= {.Line, .Short_File_Path, .Long_File_Path, .Procedure}
+			log.infof(
+				"%q %v - %v %q %v.%v -> %v %m %v",
+				http.get_header(ctx, .User_Agent),
+				net.endpoint_to_string(http.remote_endpoint(ctx), http.transaction_allocator(ctx)),
+				http.method_string(ctx.req.line.method),
+				ctx.req.line.target,
+				ctx.req.line.version.major,
+				ctx.req.line.version.minor,
+				status,
+				ctx.res.sent,
+				time.diff(start, nbio.now()),
+			)
+		}
+	}
 }

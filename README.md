@@ -3,9 +3,9 @@
 An implementation of [Todo MVC](https://todomvc.com/) using my in development [Odin](https://odin-lang.org/) web stack and [HTMX](https://htmx.org).
 
 Using my own packages:
-- [Odin-HTTP](https://github.com/laytan/odin-http)
+- [Odin-HTTP](https://github.com/laytan/odin-http) **changed to `core:http/server` later**
 - [Temple (templating engine)](https://github.com/laytan/temple)
-- [Obacktracing (printing stacktraces on segfaults or panics)](https://github.com/laytan/obacktracing)
+- [Obacktracing (printing stacktraces on segfaults or panics)](https://github.com/laytan/obacktracing) **changed to `core:debug/trace` later**
 
 This is mainly here to dogfood the libraries and provide an example.
 
