@@ -8,6 +8,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:terminal"
 
 import http "core:http/server"
 import bt   "core:debug/trace"
@@ -117,6 +118,10 @@ main :: proc() {
 		port     = 8080,
 		handlers = {logged, http.router(&global)},
 	})
+
+	terminal.set_termination_handler(proc "contextless" (user_data: rawptr) -> bool {
+		return http.shutdown_async((^http.Server)(user_data))
+	}, &server)
 
     err := http.listen_and_serve(&server)
     fmt.assertf(err == nil, "Server error: %v", err)
